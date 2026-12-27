@@ -23,11 +23,11 @@ These are emulator results. In the real game, an occasional long frame usually f
 
 I use the native mod loader used by the [Mission Stats](https://github.com/adm244/Dishonored-MissionStats) mod, which loads DLLs from the `NativeMods` folder.
 
-Copy 'dinput8.dll' and 'NativeMods' folder into 'Dishonored\Binaries\Win32'.
+Copy `dinput8.dll` and `NativeMods` folder into `Dishonored\Binaries\Win32`.
 
 ## Uninstalling
 
-Delete `leanfix.dll` from the `NativeMods` folder to uninstall leanfix only. To uninstall all mods, also delete 'NativeMods' and 'dinput8.dll'.
+Delete `leanfix.dll` from the `NativeMods` folder to uninstall leanfix only. To uninstall all mods, also delete `NativeMods` and `dinput8.dll`.
 
 ## Why am I stuck?
 
