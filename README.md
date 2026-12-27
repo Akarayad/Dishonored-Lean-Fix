@@ -23,21 +23,13 @@ These are emulator results. In the real game, an occasional long frame usually f
 
 I use the native mod loader used by the [Mission Stats](https://github.com/adm244/Dishonored-MissionStats) mod, which loads DLLs from the `NativeMods` folder.
 
-1. Download `leanfix.dll`.
-2. Put it in the `NativeMods` folder inside the game's `Binaries\Win32` folder. The default Steam location is:
-
-   ```
-   C:\Program Files (x86)\Steam\steamapps\common\Dishonored\Binaries\Win32\NativeMods
-   ```
-
-3. Turn off any frame limiter you were using to work around the lag.
-4. Start the game, then hold and release Q or E to check that the camera returns promptly.
+Copy 'dinput8.dll' and 'NativeMods' folder into 'Dishonored\Binaries\Win32'.
 
 ## Uninstalling
 
-Delete `leanfix.dll` from the `NativeMods` folder.
+Delete `leanfix.dll` from the `NativeMods` folder to uninstall leanfix only. To uninstall all mods, also delete 'NativeMods' and 'dinput8.dll'.
 
-## How it works
+## Why am I stuck?
 
 The game limits how far you can lean, but it measures the angle about 1° too high at full lean. After you release the key, any frame that moves the camera back by less than that error still counts as past the limit, so the camera snaps back to full lean. Higher frame rates mean smaller movements per frame, so the camera stays stuck longer.
 
