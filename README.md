@@ -9,7 +9,6 @@ A small mod for Dishonored that fixes the camera getting stuck at full lean afte
 
 At high frame rates, the camera gets stuck at full lean after you let go of the lean key. The higher the frame rate, the longer it lasts.
 
-This happens because of the specific way the game limits your lean angle and an error in how it measures that angle, which at high frame rates does not move enough per frame for the game to recognize that you are not longer at the max angle.
 | Frame rate | Delay before camera returns (original) | With the mod |
 | --- | --- | --- |
 | 60 | 117 ms | 83 ms |
@@ -18,11 +17,11 @@ This happens because of the specific way the game limits your lean angle and an 
 | 144 | About 400 ms with uneven frame times, stuck if perfectly steady | 83-89 ms |
 | 240+ | Stuck for the whole 1.2 s test | 87-89 ms |
 
-These are emulator results. In the real game, an occasional long frame probably frees the camera eventually.
+These are emulator results. In the real game, an occasional long frame usually frees the camera eventually.
 
 ## Installation
 
-I use the native mod loader used by the Mission Stats mod, which loads DLLs from the `NativeMods` folder. If you already use Mission Stats, you have it.
+I use the native mod loader used by the [Mission Stats](https://github.com/adm244/Dishonored-MissionStats) mod, which loads DLLs from the `NativeMods` folder.
 
 1. Download `leanfix.dll`.
 2. Put it in the `NativeMods` folder inside the game's `Binaries\Win32` folder. The default Steam location is:
