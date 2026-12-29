@@ -25,9 +25,22 @@ I use the native mod loader used by the [Mission Stats](https://github.com/adm24
 
 Copy `dinput8.dll` and `NativeMods` folder into `Dishonored\Binaries\Win32`.
 
+## DLAA (F7)
+
+Optional, experimental, and needs an NVIDIA RTX card and 64-bit Windows. It replaces the game's FXAA/MLAA pass with DLAA, NVIDIA's DLSS model running at native resolution. The HUD is not touched. DLSS upscaling is not included.
+
+1. Copy the `NativeMods\LeanFix` folder along with `leanfix.dll`.
+2. Put the 64-bit `nvngx_dlss.dll` in `NativeMods\LeanFix`. Get it from [NVIDIA's DLSS repository](https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel). **Do not put it directly in `NativeMods`**: the mod loader would try to load it into the 32-bit game.
+3. Turn on anti-aliasing in the game's video options, since DLAA takes the place of that pass.
+4. Press F7 in game.
+
+If DLAA cannot run, the game's own anti-aliasing is used and the reason is in `NativeMods\LeanFix\leanfix.log`. Settings are in `leanfix.ini`. Without the `LeanFix` folder, only the lean fix is active.
+
+DLSS is 64-bit only and Dishonored is 32-bit, so the mod writes a small helper program to `%LOCALAPPDATA%\DishonoredLeanFix` and runs it while the game is open. Motion is calculated from the camera only, so moving characters may ghost.
+
 ## Uninstalling
 
-Delete `leanfix.dll` from the `NativeMods` folder to uninstall leanfix only. To uninstall all mods, also delete `NativeMods` and `dinput8.dll`.
+Delete `leanfix.dll` from the `NativeMods` folder and the `LeanFix` folder to uninstall leanfix only. To uninstall all mods, also delete `NativeMods` and `dinput8.dll`.
 
 ## Why am I stuck?
 
