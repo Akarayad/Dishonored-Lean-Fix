@@ -22,7 +22,7 @@
 
 static HMODULE self;
 static wchar_t dir[MAX_PATH], ini[MAX_PATH], logPath[MAX_PATH], ngxDir[MAX_PATH], ngxDll[MAX_PATH];
-static struct { int enabled, key, startOn, flipX, flipY, trace, mock, overlay; float weaponDepth; } cfg;
+static struct { int enabled, key, startOn, flipX, flipY, trace, mock, overlay, sync, preset, prewarm; float weaponDepth; } cfg;
 
 static void logf(const char *fmt, ...)
 {
@@ -38,7 +38,7 @@ template <class T> static void drop(T *&p) { if (p) { p->Release(); p = NULL; } 
 /* ---- state ------------------------------------------------------------- */
 static IDirect3DDevice9Ex *dev;
 static LUID adapter;
-static bool on, failed;
+static bool on, failed, preparing, wanted;
 static UINT bbW, bbH;
 
 /* The game creates a PUREDEVICE, which cannot be queried, so track what we need.
@@ -64,7 +64,13 @@ static LARGE_INTEGER lastTick, freq;
 static HANDLE hMap, hReq, hDone, hProc, hJob; static LfShared *sh;
 static IDirect3DTexture9 *shColor, *shOut; static IDirect3DQuery9 *fence;
 
-static void releaseSurfaces() { drop(shColor); drop(shOut); drop(sceneCopy); drop(fence); haveDepth = false; }
+static void releaseSurfaces()
+{
+    /* the helper may be opening these right now */
+    if (preparing && hProc) { HANDLE w[] = { hDone, hProc }; WaitForMultipleObjects(2, w, FALSE, 10000); }
+    preparing = false;
+    drop(shColor); drop(shOut); drop(sceneCopy); drop(fence); haveDepth = false;
+}
 
 static void stopHelper()
 {
@@ -77,7 +83,7 @@ static void stopHelper()
 static void giveUp(const char *why)
 {
     logf("DLAA off: %s", why);
-    failed = true; on = false; stopHelper(); releaseSurfaces();
+    failed = true; on = preparing = false; stopHelper(); releaseSurfaces();
 }
 
 static bool extractHelper(wchar_t *path, wchar_t *dataDir)
@@ -315,9 +321,21 @@ static HR hSetVSConst(D *d, UINT start, const float *v, UINT count)
     return oSetVSConst(d, start, v, count);
 }
 
+static DWORD prepareStart;
+/* True once the helper has opened the shared textures and warmed up. Never waits. */
 static bool ensureSurfaces()
 {
-    if (shColor && shOut && sceneCopy && fence) return true;
+    if (shColor && shOut && sceneCopy && fence) {
+        if (!preparing) return true;
+        if (WaitForSingleObject(hDone, 0) != WAIT_OBJECT_0) {
+            if (GetTickCount() - prepareStart > 60000) giveUp("DLSS took too long to start");
+            return false;
+        }
+        preparing = false;
+        if (sh->result != 1) { char m[256]; memcpy(m, sh->message, 256); m[255] = 0; giveUp(m[0] ? m : "DLSS did not start"); return false; }
+        logf("DLAA ready after %lu ms in the background", GetTickCount() - prepareStart);
+        return true;
+    }
     HANDLE a = NULL, b = NULL, c = NULL; HRESULT hr;
     releaseSurfaces();
     if (FAILED(hr = oCreateTexture(dev, bbW, bbH, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &shColor, &a)) ||
@@ -328,9 +346,11 @@ static bool ensureSurfaces()
     }
     sh->width = bbW; sh->height = bbH;
     sh->hColor = (uint32_t)(UINT_PTR)a; sh->hDepth = (uint32_t)(UINT_PTR)b; sh->hOut = (uint32_t)(UINT_PTR)c;
+    sh->sync = cfg.sync; sh->preset = cfg.preset;
     sh->generation++; resetFrames = 2;
     logf("surfaces %ux%u", bbW, bbH);
-    return true;
+    sh->prepare = 1; sh->result = 0; prepareStart = GetTickCount(); preparing = true; SetEvent(hReq);
+    return false;
 }
 
 /* Scene colour carries view depth in alpha. The game's shadow and fog passes read
@@ -347,6 +367,8 @@ static void takeDepth()
     drop(a); drop(b);
 }
 
+static double handoffMs, gpuMs;             /* sums for the timing report */
+
 /* Runs DLAA on an image and writes the result to the current target. */
 static bool runDLAA(IDirect3DSurface9 *src)
 {
@@ -358,13 +380,16 @@ static bool runDLAA(IDirect3DSurface9 *src)
     if (move[0]*move[0] + move[1]*move[1] + move[2]*move[2] > 1000.0f * 1000.0f) resetFrames = resetFrames > 1 ? resetFrames : 1;   /* cut or teleport */
     if (!lf_reproject(vpCur, havePrev ? vpPrev : vpCur, move, sh->reproject, &sh->zA, &sh->zB)) return false;
 
+    LARGE_INTEGER t0, t1; QueryPerformanceCounter(&t0);
     IDirect3DSurface9 *dst = NULL, *out = NULL;
     bool ok = SUCCEEDED(shColor->GetSurfaceLevel(0, &dst)) && SUCCEEDED(shOut->GetSurfaceLevel(0, &out)) &&
               SUCCEEDED(dev->StretchRect(src, NULL, dst, NULL, D3DTEXF_POINT)) && SUCCEEDED(fence->Issue(D3DISSUE_END));
     if (ok) {
-        DWORD until = GetTickCount() + 500; HRESULT hr;
-        while ((hr = fence->GetData(NULL, 0, D3DGETDATA_FLUSH)) == S_FALSE && (int)(until - GetTickCount()) > 0) YieldProcessor();
-        ok = hr == S_OK;
+        /* Submit the frame. Waiting for it to finish would stop the CPU and GPU from
+         * overlapping and cost far more than DLAA itself, so only do that if asked. */
+        DWORD until = GetTickCount() + 500; HRESULT hr = fence->GetData(NULL, 0, D3DGETDATA_FLUSH);
+        while (cfg.sync && hr == S_FALSE && (int)(until - GetTickCount()) > 0) { YieldProcessor(); hr = fence->GetData(NULL, 0, D3DGETDATA_FLUSH); }
+        ok = hr == S_OK || (hr == S_FALSE && !cfg.sync);
     }
     if (ok) {
         LARGE_INTEGER now; QueryPerformanceCounter(&now);
@@ -372,7 +397,7 @@ static bool runDLAA(IDirect3DSurface9 *src)
         sh->frameMs = ms;
         /* the image only contains jitter if last frame's DLAA succeeded */
         sh->jitterX = evaluated ? (cfg.flipX ? -jx : jx) : 0; sh->jitterY = evaluated ? (cfg.flipY ? -jy : jy) : 0;
-        sh->weaponDepth = cfg.weaponDepth; sh->reset = resetFrames > 0 || ms > 250; sh->result = 0;
+        sh->weaponDepth = cfg.weaponDepth; sh->reset = resetFrames > 0 || ms > 250; sh->result = 0; sh->prepare = 0;
         HANDLE w[] = { hDone, hProc };
         SetEvent(hReq);
         /* first evaluation loads the DLSS model */
@@ -381,6 +406,7 @@ static bool runDLAA(IDirect3DSurface9 *src)
     }
     if (ok) ok = SUCCEEDED(dev->StretchRect(out, NULL, rt0, NULL, D3DTEXF_POINT));
     drop(dst); drop(out);
+    QueryPerformanceCounter(&t1); handoffMs += (t1.QuadPart - t0.QuadPart) * 1000.0 / freq.QuadPart;
     if (ok && resetFrames) resetFrames--;
     static bool said; if (ok && !said) { said = true; logf("first DLAA frame done"); }
     return ok;
@@ -443,8 +469,28 @@ static void drawMessage()
 
 /* ---- frame boundary ----------------------------------------------------- */
 static bool pressed(int vk, bool &was) { bool d = (GetAsyncKeyState(vk) & 0x8000) != 0, p = d && !was; was = d; return p; }
+/* Average frame rate over a few seconds, each time DLAA is switched, to compare on and off. */
+static void timing()
+{
+    static LARGE_INTEGER start; static int n; static bool state; static int left; static double worst; static LARGE_INTEGER last;
+    LARGE_INTEGER here; QueryPerformanceCounter(&here);
+    double thisMs = last.QuadPart ? (here.QuadPart - last.QuadPart) * 1000.0 / freq.QuadPart : 0; last = here; if (thisMs > worst) worst = thisMs;
+    bool now = on && doneThisFrame;
+    if (now != state) { state = now; n = -60; left = 4; worst = 0; }       /* skip the switch itself */
+    if (!left || (on && !doneThisFrame)) return;
+    if (++n == 0) { QueryPerformanceCounter(&start); handoffMs = gpuMs = 0; return; }
+    if (n < 1) return;
+    if (now && sh) gpuMs += sh->gpuMs;
+    LARGE_INTEGER t; QueryPerformanceCounter(&t);
+    double ms = (t.QuadPart - start.QuadPart) * 1000.0 / freq.QuadPart;
+    if (ms < 3000) return;
+    if (now) logf("timing: DLAA on  %.0f fps, %.2f ms per frame; DLAA on the GPU %.2f ms, game held up %.2f ms; slowest frame %.1f ms", n * 1000 / ms, ms / n, gpuMs / n, handoffMs / n, worst);
+    else logf("timing: DLAA off %.0f fps, %.2f ms per frame; slowest frame %.1f ms", n * 1000 / ms, ms / n, worst);
+    n = -1; left--; worst = 0;
+}
 static void endFrame()
 {
+    timing();
     static bool k7;
     DWORD pid = 0; HWND fg = GetForegroundWindow(); if (fg) GetWindowThreadProcessId(fg, &pid);
     tracing = false;
@@ -452,17 +498,18 @@ static void endFrame()
         if (GetAsyncKeyState(VK_CONTROL) & 0x8000) { tracing = true; logf("---- trace of one frame (%ux%u, DLAA %d) ----", bbW, bbH, on); }
         else if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) && sh) sh->debugView = (sh->debugView + 1) % 3;
         else if (on) { on = false; say("DLAA OFF"); logf("DLAA off"); }
-        else { failed = false; on = startHelper(); if (on) { resetFrames = 2; say("DLAA STARTING"); logf("DLAA on"); } }
+        else { failed = false; wanted = true; on = startHelper(); if (on) { resetFrames = 2; say("DLAA STARTING"); logf("DLAA on"); } }
     }
-    static bool wasFailed; if (failed && !wasFailed) say("DLAA FAILED"); wasFailed = failed;
+    static bool wasFailed; if (failed && !wasFailed && wanted) say("DLAA FAILED"); wasFailed = failed;
     static bool wasDone; if (doneThisFrame && !wasDone) say("DLAA ON"); wasDone = doneThisFrame;
 
     if (haveCur) { memcpy(vpPrev, vpCur, sizeof vpPrev); memcpy(trPrev, trCur, sizeof trPrev); havePrev = true; } else havePrev = false;
     static int idle; idle = on && helperReady() && !doneThisFrame ? idle + 1 : 0;
+    if (preparing) idle = 0;
     if (idle == 300) logf("DLAA is on but has not drawn for 300 frames: camera %d depth %d known shaders %d", haveCur, haveDepth, knownCount);
     evaluated = doneThisFrame; doneThisFrame = haveCur = haveDepth = fogDepth = wantTr = false;
     frameNo = frameNo % 16 + 1; jx = halton(frameNo, 2) - 0.5f; jy = halton(frameNo, 3) - 0.5f;
-    if (on && helperReady()) ensureSurfaces();
+    if (hProc && !failed && helperReady()) ensureSurfaces();
 }
 static HR hPresent(D *d, const RECT *a, const RECT *b, HWND w, const RGNDATA *r) { drawMessage(); HRESULT hr = oPresent(d, a, b, w, r); endFrame(); return hr; }
 
@@ -518,7 +565,7 @@ static HR hCreateDevice(IDirect3D9 *d3d, UINT ad, D3DDEVTYPE type, HWND wnd, DWO
             hook(made, 65, hSetTexture, &oSetTexture); hook(made, 81, hDraw, &oDraw); hook(made, 82, hDrawIdx, &oDrawIdx);
             hook(made, 83, hDrawUP, &oDrawUP); hook(made, 84, hDrawIdxUP, &oDrawIdxUP); hook(made, 94, hSetVSConst, &oSetVSConst);
             hook(made, 106, hCreatePS, &oCreatePS); hook(made, 107, hSetPS, &oSetPS);
-            if (cfg.startOn) on = startHelper();
+            if (cfg.startOn || cfg.prewarm) { bool ok = startHelper(); wanted = cfg.startOn; on = ok && cfg.startOn; }
             return hr;
         }
     }
@@ -539,6 +586,8 @@ extern "C" void dlss_install(HMODULE module, BYTE *base, BOOL knownGame)
     cfg.startOn = GetPrivateProfileIntW(L"DLAA", L"StartOn", 0, ini);
     cfg.weaponDepth = (float)GetPrivateProfileIntW(L"DLAA", L"WeaponDepth", 40, ini);
     cfg.flipX = GetPrivateProfileIntW(L"DLAA", L"FlipJitterX", 0, ini); cfg.flipY = GetPrivateProfileIntW(L"DLAA", L"FlipJitterY", 0, ini);
+    cfg.sync = GetPrivateProfileIntW(L"DLAA", L"Sync", 0, ini); cfg.preset = GetPrivateProfileIntW(L"DLAA", L"Preset", 0, ini);
+    cfg.prewarm = GetPrivateProfileIntW(L"DLAA", L"Preload", 1, ini);
     cfg.overlay = GetPrivateProfileIntW(L"DLAA", L"ShowMessage", 1, ini); cfg.mock = GetPrivateProfileIntW(L"DLAA", L"Mock", 0, ini);
     DeleteFileW(logPath);
     if (!cfg.enabled) return;

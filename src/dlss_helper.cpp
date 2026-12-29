@@ -29,9 +29,10 @@ static ID3D11VertexShader *vs;
 static ID3D11PixelShader *ps;
 static ID3D11Buffer *cb;
 static ID3D11Query *fence;
+static struct { ID3D11Query *span, *start, *end; bool busy; } timer[4]; static UINT timerNo;
 static NVSDK_NGX_Parameter *params;
 static NVSDK_NGX_Handle *feature;
-static bool mock;
+static bool mock, warming;
 
 struct Constants { float reproject[16]; float size[2]; float zA, zB; float weaponDepth; int debugView; float pad[2]; };
 
@@ -99,7 +100,8 @@ static bool initDevice()
     if (!pick && !mock) return fail("the game's GPU was not found", 0);
     D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0;
     hr = D3D11CreateDevice(pick, pick ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                           D3D11_CREATE_DEVICE_BGRA_SUPPORT, &want, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+                           /* no driver worker thread: Flush must really submit, in order */
+                           D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, &want, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx);
     if (pick) pick->Release();
     if (FAILED(hr)) return fail("D3D11CreateDevice", hr);
 
@@ -118,6 +120,10 @@ static bool initDevice()
     if (FAILED(hr = dev->CreateBuffer(&bd, nullptr, &cb))) return fail("constant buffer", hr);
     D3D11_QUERY_DESC qd = { D3D11_QUERY_EVENT, 0 };
     if (FAILED(hr = dev->CreateQuery(&qd, &fence))) return fail("event query", hr);
+    D3D11_QUERY_DESC sd = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 }, td = { D3D11_QUERY_TIMESTAMP, 0 };
+    for (auto &t : timer)
+        if (FAILED(hr = dev->CreateQuery(&sd, &t.span)) || FAILED(hr = dev->CreateQuery(&td, &t.start)) || FAILED(hr = dev->CreateQuery(&td, &t.end)))
+            return fail("timer query", hr);
     return true;
 }
 
@@ -164,7 +170,13 @@ static bool makeTexture(DXGI_FORMAT fmt, ID3D11Texture2D **t)
 static bool makeSurfaces()
 {
     dropSurfaces();
-    if (!openShared(g->hColor, &tColor) || !openShared(g->hDepth, &tDepth) || !openShared(g->hOut, &tOut)) return false;
+    if (mock) {                                         /* Wine cannot share textures; test the rest */
+        D3D11_TEXTURE2D_DESC d = {}; d.Width = g->width; d.Height = g->height; d.MipLevels = d.ArraySize = 1; d.SampleDesc.Count = 1;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET; d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        dev->CreateTexture2D(&d, nullptr, &tColor); dev->CreateTexture2D(&d, nullptr, &tOut);
+        d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; dev->CreateTexture2D(&d, nullptr, &tDepth);
+        if (!tColor || !tOut || !tDepth) return fail("mock textures", 0);
+    } else if (!openShared(g->hColor, &tColor) || !openShared(g->hDepth, &tDepth) || !openShared(g->hOut, &tOut)) return false;
     if (!makeTexture(DXGI_FORMAT_R16G16_FLOAT, &tMv) || !makeTexture(DXGI_FORMAT_R32_FLOAT, &tZ) ||
         !makeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, &tDlss)) return false;
     HRESULT hr;
@@ -182,12 +194,29 @@ static bool makeSurfaces()
     c.Feature.InHeight = c.Feature.InTargetHeight = g->height;
     c.Feature.InPerfQualityValue = NVSDK_NGX_PerfQuality_Value_DLAA;
     c.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+    if (g->preset) params->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, (unsigned)g->preset);
     NVSDK_NGX_Result r = NGX_D3D11_CREATE_DLSS_EXT(ctx, &feature, params, &c);
     return !NVSDK_NGX_FAILED(r) || fail("creating the DLAA feature", r);
 }
 
+/* Reads a finished timer without waiting; returns the slot to use, if free. */
+static int startTimer()
+{
+    int n = timerNo++ % 4; auto &t = timer[n];
+    if (t.busy) {
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d; UINT64 a, b;
+        if (ctx->GetData(t.span, &d, sizeof d, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK || ctx->GetData(t.start, &a, 8, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+            ctx->GetData(t.end, &b, 8, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) return -1;
+        if (!d.Disjoint && d.Frequency) g->gpuMs = (float)((b - a) * 1000.0 / d.Frequency);
+        t.busy = false;
+    }
+    ctx->Begin(t.span); ctx->End(t.start);
+    return n;
+}
+
 static bool frame()
 {
+    int tm = startTimer();
     Constants c = {};
     memcpy(c.reproject, g->reproject, sizeof c.reproject);
     c.size[0] = (float)g->width; c.size[1] = (float)g->height;
@@ -229,7 +258,14 @@ static bool frame()
     ctx->Draw(3, 0);
     ctx->ClearState();
 
-    /* D3D9 has no keyed mutex: finish on the GPU before the game reads it */
+    if (tm >= 0) { ctx->End(timer[tm].end); ctx->End(timer[tm].span); timer[tm].busy = true; }
+    /* Normally submitting is enough: the GPU runs the game's and our work on the shared
+     * textures in the order it was submitted, and nobody has to wait for it. */
+    if (!g->sync && !warming) {
+        ctx->Flush();
+        HRESULT gone = dev->GetDeviceRemovedReason();
+        return SUCCEEDED(gone) || fail("device lost", gone);
+    }
     ctx->End(fence); ctx->Flush();
     ULONGLONG until = GetTickCount64() + 500;
     HRESULT hr;
@@ -238,6 +274,17 @@ static bool frame()
         YieldProcessor();
     }
     return SUCCEEDED(hr) || fail("device lost", dev->GetDeviceRemovedReason());
+}
+
+/* The first evaluations are slow while the driver loads the model. Run them here,
+ * spaced out, while the game carries on. */
+static bool prepare()
+{
+    if (!makeSurfaces()) return false;
+    warming = true; bool ok = true;
+    for (int i = 0; ok && i < 10; i++) { ok = frame(); Sleep(15); }
+    warming = false;
+    return ok;
 }
 
 #ifndef LF_NO_MAIN
@@ -251,6 +298,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     if (!g || g->magic != LF_MAGIC) return 2;
     mock = n > 7 && !wcscmp(a[7], L"mock");
 
+    SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);      /* start up without disturbing the game */
     bool ok = initDevice() && initNgx(a[5], a[6]);
     g->status = ok ? LF_READY : LF_FAILED;
     SetEvent(done);
@@ -260,8 +308,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     uint32_t generation = 0;
     while (WaitForMultipleObjects(2, wait, FALSE, INFINITE) == WAIT_OBJECT_0) {
         bool good = true;
-        if (generation != g->generation) { good = makeSurfaces(); if (good) generation = g->generation; }
-        if (good) good = frame();
+        if (g->prepare || generation != g->generation) {
+            good = prepare(); generation = g->generation;
+            SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);  /* from now on the game waits for us */
+        }
+        if (good && !g->prepare) good = frame();
         g->result = good;
         if (!good) g->status = LF_FAILED;
         SetEvent(done);
