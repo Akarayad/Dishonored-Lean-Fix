@@ -1,4 +1,3 @@
-[README.md](https://github.com/user-attachments/files/36882688/README.md)
 # Dishonored Lean Fix
 
 A small mod for Dishonored at high frame rates. It does two things:
