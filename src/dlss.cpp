@@ -448,7 +448,7 @@ static bool usable(IDirect3D9 *d3d, UINT ad)
     if (cfg.mock) return true;
     if (FAILED(d3d->GetAdapterIdentifier(ad, 0, &id)) || id.VendorId != 0x10DE) { logf("DLAA needs an NVIDIA RTX card"); return false; }
     logf("GPU: %s", id.Description);
-    if (GetFileAttributesW(ngxDll) == INVALID_FILE_ATTRIBUTES) { logf("NativeMods\\LeanFix\\nvngx_dlss.dll is missing; DLAA is not available"); return false; }
+    if (GetFileAttributesW(ngxDll) == INVALID_FILE_ATTRIBUTES) { logf("NativeMods\\dlaa\\nvngx_dlss.dll is missing; DLAA is not available"); return false; }
     return true;
 }
 
@@ -483,7 +483,7 @@ extern "C" void dlss_install(HMODULE module, BYTE *base, BOOL knownGame)
 {
     self = module;
     GetModuleFileNameW(module, dir, MAX_PATH); wchar_t *s = wcsrchr(dir, L'\\'); if (!s || wcslen(dir) > MAX_PATH - 48) return; s[0] = 0;
-    wsprintfW(ngxDir, L"%s\\LeanFix", dir); wsprintfW(ini, L"%s\\leanfix.ini", ngxDir); wsprintfW(logPath, L"%s\\leanfix.log", ngxDir);
+    wsprintfW(ngxDir, L"%s\\dlaa", dir); wsprintfW(ini, L"%s\\dlaa.ini", ngxDir); wsprintfW(logPath, L"%s\\leanfix.log", ngxDir);
     wsprintfW(ngxDll, L"%s\\nvngx_dlss.dll", ngxDir);
     /* without its folder this feature is not installed: change nothing */
     DWORD at = GetFileAttributesW(ngxDir); if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) return;
