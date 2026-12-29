@@ -4,8 +4,9 @@
  * This file, part of leanfix.dll:
  *   - replaces the game's D3D9 device with a D3D9Ex one (needed to share textures)
  *   - records the camera matrix and adds a sub-pixel jitter to it
- *   - when the game draws its own FXAA/MLAA pass, hands the image and depth to
- *     the 64-bit helper and draws the DLAA result instead
+ *   - right after the game's final colour pass, hands the image and depth to the
+ *     64-bit helper and copies the DLAA result back, before the HUD is drawn
+ *   - turns the game's own FXAA/MLAA pass, if enabled, into a plain copy
  * If anything is missing or fails, the game's original call goes through. */
 #include <windows.h>
 #include <d3d9.h>
@@ -42,15 +43,19 @@ static UINT bbW, bbH;
 
 /* The game creates a PUREDEVICE, which cannot be queried, so track what we need.
  * tex0/rt0/lastResolve are compared or used only while the game has them bound. */
-static IDirect3DBaseTexture9 *tex0;
+static IDirect3DBaseTexture9 *tex0;         /* every scene shader we care about reads it from s0 */
 static IDirect3DSurface9 *rt0;
 static bool rt0Scene;                       /* full-size target */
-static bool psIsAA;
+enum { PS_OTHER, PS_AA, PS_FINAL, PS_DEPTH, PS_FOG };
+static int psKind;
 static IDirect3DTexture9 *sceneCopy;        /* our copy: colour + depth in alpha */
-static bool haveDepth;
-static IDirect3DPixelShader9 *aaShaders[32]; static int aaCount;
+static bool haveDepth, fogDepth;
+static struct { IDirect3DPixelShader9 *p; int kind; } known[512]; static int knownCount;
 
 static float vpCur[16], vpPrev[16];
+static float trCur[3], trPrev[3];           /* the game renders relative to the camera: shifted = world + tr */
+static bool wantTr;
+static bool doneThisFrame;
 static bool haveCur, havePrev, evaluated;
 static UINT frameNo; static int resetFrames; static float jx, jy;
 static LARGE_INTEGER lastTick, freq;
@@ -160,7 +165,10 @@ static bool helperReady()
 static bool perspective(const float *m)     /* row vectors: clip = pos * m */
 {
     float l = m[3]*m[3] + m[7]*m[7] + m[11]*m[11];
-    return l > 0.98f && l < 1.02f && (fabsf(m[0]) + fabsf(m[4]) + fabsf(m[8])) > 0.1f;
+    if (!(l > 0.98f && l < 1.02f && (fabsf(m[0]) + fabsf(m[4]) + fabsf(m[8])) > 0.1f)) return false;
+    /* water reflections use a tilted near plane, so their depth axis is not the view direction */
+    float zz = m[2]*m[2] + m[6]*m[6] + m[10]*m[10], zw = m[2]*m[3] + m[6]*m[7] + m[10]*m[11];
+    return zz > 1e-6f && zw > 0 && zw * zw > 0.9999f * zz * l;
 }
 
 static bool invert(const double *m, double *o)
@@ -178,13 +186,15 @@ static bool invert(const double *m, double *o)
     return true;
 }
 
-bool lf_reproject(const float *cur, const float *prev, float *out, float *zA, float *zB)
+/* move = previous translation - current translation */
+bool lf_reproject(const float *cur, const float *prev, const float *move, float *out, float *zA, float *zB)
 {
-    double c[16], i[16];
-    for (int k = 0; k < 16; k++) c[k] = cur[k];
+    double c[16], i[16], p[16];
+    for (int k = 0; k < 16; k++) { c[k] = cur[k]; p[k] = prev[k]; }
+    for (int k = 0; k < 4; k++) p[12+k] += move[0] * p[k] + move[1] * p[4+k] + move[2] * p[8+k];
     if (!invert(c, i)) return false;
     for (int r = 0; r < 4; r++) for (int k = 0; k < 4; k++) {
-        double s = 0; for (int j = 0; j < 4; j++) s += i[r*4+j] * (double)prev[j*4+k];
+        double s = 0; for (int j = 0; j < 4; j++) s += i[r*4+j] * p[j*4+k];
         out[r*4+k] = (float)s;
     }
     double ww = c[3]*c[3] + c[7]*c[7] + c[11]*c[11], zw = c[2]*c[3] + c[6]*c[7] + c[10]*c[11];
@@ -212,7 +222,6 @@ static HR (*oCreateVolume)(D *, UINT, UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOO
 static HR (*oCreateCube)(D *, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DCubeTexture9 **, HANDLE *);
 static HR (*oCreateVB)(D *, UINT, DWORD, DWORD, D3DPOOL, IDirect3DVertexBuffer9 **, HANDLE *);
 static HR (*oCreateIB)(D *, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DIndexBuffer9 **, HANDLE *);
-static HR (*oStretchRect)(D *, IDirect3DSurface9 *, const RECT *, IDirect3DSurface9 *, const RECT *, D3DTEXTUREFILTERTYPE);
 static HR (*oSetRenderTarget)(D *, DWORD, IDirect3DSurface9 *);
 static HR (*oSetTexture)(D *, DWORD, IDirect3DBaseTexture9 *);
 static HR (*oDraw)(D *, D3DPRIMITIVETYPE, UINT, UINT);
@@ -241,6 +250,13 @@ static HR hCreateVB(D *d, UINT n, DWORD u, DWORD fvf, D3DPOOL p, IDirect3DVertex
 static HR hCreateIB(D *d, UINT n, DWORD u, D3DFORMAT f, D3DPOOL p, IDirect3DIndexBuffer9 **b, HANDLE *s)
 { unmanage(u, p); return oCreateIB(d, n, u, f, p, b, s); }
 
+/* Is this name in the shader's constant table? */
+static bool uses(const BYTE *b, UINT n, const char *name)
+{
+    UINT l = (UINT)strlen(name) + 1;
+    for (UINT i = 0; i + l <= n; i++) if (b[i] == (BYTE)name[0] && !memcmp(b + i, name, l)) return true;
+    return false;
+}
 static HR hCreatePS(D *d, const DWORD *code, IDirect3DPixelShader9 **out)
 {
     HRESULT hr = oCreatePS(d, code, out);
@@ -248,17 +264,24 @@ static HR hCreatePS(D *d, const DWORD *code, IDirect3DPixelShader9 **out)
         UINT n = 0; (*out)->GetFunction(NULL, &n);
         UINT h = 2166136261u; const BYTE *b = (const BYTE *)code;
         for (UINT i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u;
-        for (int i = 0; i < aaCount; i++)   /* address reused by a different shader */
-            if (aaShaders[i] == *out) aaShaders[i] = aaShaders[--aaCount];
+        int kind = PS_OTHER;
         for (unsigned i = 0; i < sizeof kAaShaders / sizeof *kAaShaders; i++)
-            if (kAaShaders[i].hash == h && kAaShaders[i].size == n && aaCount < 32) { aaShaders[aaCount++] = *out; break; }
+            if (kAaShaders[i].hash == h && kAaShaders[i].size == n) kind = PS_AA;
+        if (!kind && uses(b, n, "gLinearToGammaRamp") && uses(b, n, "gSceneColor")) kind = PS_FINAL;
+        if (!kind && uses(b, n, "SceneColorTexture")) {
+            if (uses(b, n, "gLayerColors")) kind = PS_FOG;
+            else if (uses(b, n, "ScreenToShadowMatrix")) kind = PS_DEPTH;
+        }
+        for (int i = 0; i < knownCount; i++)    /* address reused by a different shader */
+            if (known[i].p == *out) known[i] = known[--knownCount];
+        if (kind && knownCount < 512) { known[knownCount].p = *out; known[knownCount++].kind = kind; }
     }
     return hr;
 }
 static HR hSetPS(D *d, IDirect3DPixelShader9 *p)
 {
-    psIsAA = false;
-    for (int i = 0; p && i < aaCount; i++) if (aaShaders[i] == p) psIsAA = true;
+    psKind = PS_OTHER;
+    for (int i = 0; p && i < knownCount; i++) if (known[i].p == p) { psKind = known[i].kind; break; }
     return oSetPS(d, p);
 }
 static HR hSetTexture(D *d, DWORD s, IDirect3DBaseTexture9 *t) { if (s == 0) tex0 = t; return oSetTexture(d, s, t); }
@@ -277,14 +300,17 @@ static HR hSetRenderTarget(D *d, DWORD i, IDirect3DSurface9 *s)
 static HR hSetVSConst(D *d, UINT start, const float *v, UINT count)
 {
     if (start == 0 && count >= 4 && v && rt0Scene && perspective(v)) {
-        if (!haveCur) { memcpy(vpCur, v, sizeof vpCur); haveCur = true; TRACE("camera %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g",
+        if (!haveCur) { memcpy(vpCur, v, sizeof vpCur); haveCur = wantTr = true; memset(trCur, 0, sizeof trCur); TRACE("camera %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g",
             v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15]); }
-        if (on && evaluated && count <= 256) {
+        if (count >= 6 && wantTr) { memcpy(trCur, v + 20, sizeof trCur); wantTr = false; }
+        if (on && evaluated && !doneThisFrame && count <= 256) {
             static float t[1024]; memcpy(t, v, count * 16);
             float ox = 2 * jx / bbW, oy = -2 * jy / bbH;
             for (int r = 0; r < 4; r++) { t[r*4] += ox * v[r*4+3]; t[r*4+1] += oy * v[r*4+3]; }
             return oSetVSConst(d, start, t, count);
         }
+    } else if (start == 5 && v && wantTr) {     /* sent right after the camera matrix */
+        memcpy(trCur, v, sizeof trCur); wantTr = false; TRACE("camera translation %g %g %g", v[0], v[1], v[2]);
     }
     return oSetVSConst(d, start, v, count);
 }
@@ -307,38 +333,34 @@ static bool ensureSurfaces()
     return true;
 }
 
-static HR hStretchRect(D *d, IDirect3DSurface9 *s, const RECT *sr, IDirect3DSurface9 *t, const RECT *tr, D3DTEXTUREFILTERTYPE f)
+/* Scene colour carries view depth in alpha. The game's shadow and fog passes read
+ * it, so whatever texture they are given is the right one, and is complete. */
+static void takeDepth()
 {
-    HRESULT hr = oStretchRect(d, s, sr, t, tr, f);
-    if (SUCCEEDED(hr) && (on || tracing) && s) {
-        D3DSURFACE_DESC q;
-        if (SUCCEEDED(s->GetDesc(&q))) {
-            TRACE("resolve %p -> %p %ux%u fmt %d", s, t, q.Width, q.Height, q.Format);
-            /* Scene colour carries view depth in alpha. Keep the frame's last full-size resolve. */
-            if (on && sceneCopy && haveCur && q.Format == D3DFMT_A16B16G16R16F && q.Width == bbW && q.Height == bbH) {
-                IDirect3DSurface9 *m = NULL;
-                if (SUCCEEDED(sceneCopy->GetSurfaceLevel(0, &m))) { haveDepth = SUCCEEDED(oStretchRect(d, s, NULL, m, NULL, D3DTEXF_POINT)); m->Release(); }
-            }
-        }
+    TRACE("depth read by %s, texture %p, camera %d", psKind == PS_FOG ? "fog" : "shadow", tex0, haveCur);
+    if (!on || !sceneCopy || !haveCur || !tex0 || (haveDepth && (psKind != PS_FOG || fogDepth)) || tex0->GetType() != D3DRTYPE_TEXTURE) return;
+    D3DSURFACE_DESC q; IDirect3DTexture9 *t = (IDirect3DTexture9 *)tex0; IDirect3DSurface9 *a = NULL, *b = NULL;
+    if (FAILED(t->GetLevelDesc(0, &q)) || q.Format != D3DFMT_A16B16G16R16F || q.Width != bbW || q.Height != bbH || !(q.Usage & D3DUSAGE_RENDERTARGET)) return;
+    if (SUCCEEDED(t->GetSurfaceLevel(0, &a)) && SUCCEEDED(sceneCopy->GetSurfaceLevel(0, &b)) && SUCCEEDED(dev->StretchRect(a, NULL, b, NULL, D3DTEXF_POINT))) {
+        haveDepth = true; if (psKind == PS_FOG) fogDepth = true;
     }
-    return hr;
+    drop(a); drop(b);
 }
 
-/* Called for the game's own AA draw. True = DLAA result is in the target. */
-static bool replaceAA()
+/* Runs DLAA on an image and writes the result to the current target. */
+static bool runDLAA(IDirect3DSurface9 *src)
 {
-    TRACE("AA draw, source %p target %p camera %d depth %d", tex0, rt0, haveCur, haveDepth);
-    if (!on || !dev || !rt0 || !rt0Scene || !tex0 || !haveCur || !helperReady() || !ensureSurfaces() || !haveDepth) return false;
-    if (tex0->GetType() != D3DRTYPE_TEXTURE) return false;
-    D3DSURFACE_DESC q; IDirect3DTexture9 *t = (IDirect3DTexture9 *)tex0;
-    if (FAILED(t->GetLevelDesc(0, &q)) || q.Width != bbW || q.Height != bbH || !(q.Usage & D3DUSAGE_RENDERTARGET)) return false;
+    if (!on || !dev || !rt0 || !rt0Scene || !haveCur || !helperReady() || !ensureSurfaces() || !haveDepth) return false;
 
     if (!havePrev || !evaluated) resetFrames = resetFrames > 1 ? resetFrames : 1;
-    if (!lf_reproject(vpCur, havePrev ? vpPrev : vpCur, sh->reproject, &sh->zA, &sh->zB)) return false;
+    float move[3] = {};
+    if (havePrev) for (int i = 0; i < 3; i++) move[i] = trPrev[i] - trCur[i];
+    if (move[0]*move[0] + move[1]*move[1] + move[2]*move[2] > 1000.0f * 1000.0f) resetFrames = resetFrames > 1 ? resetFrames : 1;   /* cut or teleport */
+    if (!lf_reproject(vpCur, havePrev ? vpPrev : vpCur, move, sh->reproject, &sh->zA, &sh->zB)) return false;
 
-    IDirect3DSurface9 *src = NULL, *dst = NULL, *out = NULL;
-    bool ok = SUCCEEDED(t->GetSurfaceLevel(0, &src)) && SUCCEEDED(shColor->GetSurfaceLevel(0, &dst)) && SUCCEEDED(shOut->GetSurfaceLevel(0, &out)) &&
-              SUCCEEDED(oStretchRect(dev, src, NULL, dst, NULL, D3DTEXF_POINT)) && SUCCEEDED(fence->Issue(D3DISSUE_END));
+    IDirect3DSurface9 *dst = NULL, *out = NULL;
+    bool ok = SUCCEEDED(shColor->GetSurfaceLevel(0, &dst)) && SUCCEEDED(shOut->GetSurfaceLevel(0, &out)) &&
+              SUCCEEDED(dev->StretchRect(src, NULL, dst, NULL, D3DTEXF_POINT)) && SUCCEEDED(fence->Issue(D3DISSUE_END));
     if (ok) {
         DWORD until = GetTickCount() + 500; HRESULT hr;
         while ((hr = fence->GetData(NULL, 0, D3DGETDATA_FLUSH)) == S_FALSE && (int)(until - GetTickCount()) > 0) YieldProcessor();
@@ -357,20 +379,43 @@ static bool replaceAA()
         ok = WaitForMultipleObjects(2, w, FALSE, resetFrames ? 10000 : 1000) == WAIT_OBJECT_0 && sh->result == 1;
         if (!ok) { char m[256]; memcpy(m, sh->message, 256); m[255] = 0; giveUp(m[0] ? m : "the helper stopped responding"); }
     }
-    if (ok) ok = SUCCEEDED(oStretchRect(dev, out, NULL, rt0, NULL, D3DTEXF_POINT));
-    drop(src); drop(dst); drop(out);
+    if (ok) ok = SUCCEEDED(dev->StretchRect(out, NULL, rt0, NULL, D3DTEXF_POINT));
+    drop(dst); drop(out);
     if (ok && resetFrames) resetFrames--;
     static bool said; if (ok && !said) { said = true; logf("first DLAA frame done"); }
     return ok;
 }
 
-static bool doneThisFrame;
-static bool aaDraw() { if (!psIsAA) return false; bool ok = replaceAA(); if (ok) doneThisFrame = true; return ok; }
-static HR hDraw(D *d, D3DPRIMITIVETYPE t, UINT s, UINT n) { return aaDraw() ? S_OK : oDraw(d, t, s, n); }
-static HR hDrawIdx(D *d, D3DPRIMITIVETYPE t, INT b, UINT m, UINT v, UINT s, UINT n) { return aaDraw() ? S_OK : oDrawIdx(d, t, b, m, v, s, n); }
-static HR hDrawUP(D *d, D3DPRIMITIVETYPE t, UINT n, const void *v, UINT s) { return aaDraw() ? S_OK : oDrawUP(d, t, n, v, s); }
+/* Before a draw. True = skip it. */
+static bool beforeDraw()
+{
+    if (psKind == PS_DEPTH || psKind == PS_FOG) takeDepth();
+    if (psKind != PS_AA) return false;
+    TRACE("AA pass, source %p target %p, DLAA done %d", tex0, rt0, doneThisFrame);
+    if (!on || !tex0 || !rt0 || !rt0Scene || tex0->GetType() != D3DRTYPE_TEXTURE) return false;
+    IDirect3DSurface9 *s = NULL; D3DSURFACE_DESC q; bool skip = false;
+    if (SUCCEEDED(((IDirect3DTexture9 *)tex0)->GetSurfaceLevel(0, &s)) && SUCCEEDED(s->GetDesc(&q)) &&
+        q.Width == bbW && q.Height == bbH && (q.Usage & D3DUSAGE_RENDERTARGET)) {
+        /* already done after the final pass: pass the image through unblurred */
+        if (doneThisFrame) skip = SUCCEEDED(dev->StretchRect(s, NULL, rt0, NULL, D3DTEXF_POINT));
+        else skip = doneThisFrame = runDLAA(s);
+    }
+    drop(s);
+    return skip;
+}
+static HRESULT afterDraw(HRESULT hr)
+{
+    if (psKind == PS_FINAL) {
+        TRACE("final colour pass, target %p full size %d, camera %d depth %d", rt0, rt0Scene, haveCur, haveDepth);
+        if (!doneThisFrame && SUCCEEDED(hr)) doneThisFrame = runDLAA(rt0);
+    }
+    return hr;
+}
+static HR hDraw(D *d, D3DPRIMITIVETYPE t, UINT s, UINT n) { return beforeDraw() ? S_OK : afterDraw(oDraw(d, t, s, n)); }
+static HR hDrawIdx(D *d, D3DPRIMITIVETYPE t, INT b, UINT m, UINT v, UINT s, UINT n) { return beforeDraw() ? S_OK : afterDraw(oDrawIdx(d, t, b, m, v, s, n)); }
+static HR hDrawUP(D *d, D3DPRIMITIVETYPE t, UINT n, const void *v, UINT s) { return beforeDraw() ? S_OK : afterDraw(oDrawUP(d, t, n, v, s)); }
 static HR hDrawIdxUP(D *d, D3DPRIMITIVETYPE t, UINT m, UINT v, UINT n, const void *i, D3DFORMAT f, const void *p, UINT s)
-{ return aaDraw() ? S_OK : oDrawIdxUP(d, t, m, v, n, i, f, p, s); }
+{ return beforeDraw() ? S_OK : afterDraw(oDrawIdxUP(d, t, m, v, n, i, f, p, s)); }
 
 /* ---- on-screen message -------------------------------------------------- */
 static const char *msg; static DWORD msgUntil;
@@ -412,8 +457,10 @@ static void endFrame()
     static bool wasFailed; if (failed && !wasFailed) say("DLAA FAILED"); wasFailed = failed;
     static bool wasDone; if (doneThisFrame && !wasDone) say("DLAA ON"); wasDone = doneThisFrame;
 
-    if (haveCur) { memcpy(vpPrev, vpCur, sizeof vpPrev); havePrev = true; } else havePrev = false;
-    evaluated = doneThisFrame; doneThisFrame = haveCur = haveDepth = false;
+    if (haveCur) { memcpy(vpPrev, vpCur, sizeof vpPrev); memcpy(trPrev, trCur, sizeof trPrev); havePrev = true; } else havePrev = false;
+    static int idle; idle = on && helperReady() && !doneThisFrame ? idle + 1 : 0;
+    if (idle == 300) logf("DLAA is on but has not drawn for 300 frames: camera %d depth %d known shaders %d", haveCur, haveDepth, knownCount);
+    evaluated = doneThisFrame; doneThisFrame = haveCur = haveDepth = fogDepth = wantTr = false;
     frameNo = frameNo % 16 + 1; jx = halton(frameNo, 2) - 0.5f; jy = halton(frameNo, 3) - 0.5f;
     if (on && helperReady()) ensureSurfaces();
 }
@@ -427,9 +474,9 @@ static void fullscreenMode(const D3DPRESENT_PARAMETERS *pp, D3DDISPLAYMODEEX *m)
 }
 static void deviceSize()
 {
-    IDirect3DSurface9 *bb = NULL; D3DSURFACE_DESC q; bbW = bbH = 0;
-    if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb))) { if (SUCCEEDED(bb->GetDesc(&q))) { bbW = q.Width; bbH = q.Height; } bb->Release(); }
-    rt0 = NULL; rt0Scene = true; tex0 = NULL; haveCur = havePrev = evaluated = false; resetFrames = 2;
+    IDirect3DSurface9 *bb = NULL; D3DSURFACE_DESC q; bbW = bbH = 0; rt0 = NULL;
+    if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb))) { if (SUCCEEDED(bb->GetDesc(&q))) { bbW = q.Width; bbH = q.Height; } rt0 = bb; bb->Release(); }   /* the implicit target; the swap chain keeps it alive */
+    rt0Scene = rt0 != NULL; tex0 = NULL; haveCur = havePrev = evaluated = false; resetFrames = 2;
 }
 static HR hReset(D *d, D3DPRESENT_PARAMETERS *pp)
 {
@@ -467,7 +514,7 @@ static HR hCreateDevice(IDirect3D9 *d3d, UINT ad, D3DDEVTYPE type, HWND wnd, DWO
             *pp = copy; dev = made; *out = made; QueryPerformanceFrequency(&freq); deviceSize();
             hook(made, 16, hReset, &oReset); hook(made, 17, hPresent, &oPresent); hook(made, 23, hCreateTexture, &oCreateTexture);
             hook(made, 24, hCreateVolume, &oCreateVolume); hook(made, 25, hCreateCube, &oCreateCube); hook(made, 26, hCreateVB, &oCreateVB);
-            hook(made, 27, hCreateIB, &oCreateIB); hook(made, 34, hStretchRect, &oStretchRect); hook(made, 37, hSetRenderTarget, &oSetRenderTarget);
+            hook(made, 27, hCreateIB, &oCreateIB); hook(made, 37, hSetRenderTarget, &oSetRenderTarget);
             hook(made, 65, hSetTexture, &oSetTexture); hook(made, 81, hDraw, &oDraw); hook(made, 82, hDrawIdx, &oDrawIdx);
             hook(made, 83, hDrawUP, &oDrawUP); hook(made, 84, hDrawIdxUP, &oDrawIdxUP); hook(made, 94, hSetVSConst, &oSetVSConst);
             hook(made, 106, hCreatePS, &oCreatePS); hook(made, 107, hSetPS, &oSetPS);
