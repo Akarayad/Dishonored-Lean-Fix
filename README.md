@@ -6,9 +6,8 @@ A small mod that makes Dishonored (2012) behave better on a modern PC. No game f
 - **Borderless fullscreen:** alt-tab without the screen switching modes.
 - **Telemetry off:** the game no longer sends play data to Bethesda.
 - **Frame rate limit (optional):** for anyone who has removed the game's own 130 fps cap.
-- **DLAA (optional):** press F7 for NVIDIA DLAA, a cleaner replacement for the game's own anti-aliasing. Needs an RTX card.
 
-> **Status:** the lean fix and DLAA are tested in game on the Steam version (Windows, RTX 4070 Ti SUPER, 2560x1440). **Borderless, the frame limit and telemetry blocking are new in 2.0 and so far only tested outside the game.** GOG should work, but Epic/Xbox versions likely will not. Ultrawide, 4K and multiple monitors are not tested.
+> **Status:** tested in game on the Steam version (Windows, 2560x1440, one build earlier than this one): the lean fix, borderless, alt-tab, the free mouse in menus and telemetry blocking. GOG should work, but Epic/Xbox versions likely will not. Ultrawide, 4K and Windows display scaling are not tested.
 
 ## Lean Return Lag
 
@@ -28,9 +27,9 @@ These are emulator results. In the real game, an occasional long frame usually f
 
 I use the native mod loader used by the [Mission Stats](https://github.com/adm244/Dishonored-MissionStats) mod, which loads DLLs from the `NativeMods` folder.
 
-Copy `dinput8.dll` and `NativeMods` folder into `Dishonored\Binaries\Win32`. Everything except DLAA then works on its own; DLAA needs one more file, described below.
+Copy `dinput8.dll` and `NativeMods` folder into `Dishonored\Binaries\Win32`.
 
-**Updating from the lean fix (1.x):** delete `NativeMods\leanfix.dll`, which `dm.dll` replaces. To keep your DLAA settings, do not overwrite `NativeMods\dlaa\dlaa.ini`.
+**Updating from the lean fix (1.x):** delete `NativeMods\leanfix.dll`, which `dm.dll` replaces. The `NativeMods\dlaa` folder is no longer used and can be deleted; DLAA was removed because it ghosted when the camera moved quickly.
 
 ## Settings
 
@@ -55,30 +54,6 @@ Set the game to fullscreen at your desktop resolution. The mod then keeps it as 
 
 With G-Sync or FreeSync, turn on support for windowed games in the driver. If borderless feels less responsive to you, set `Borderless=0`.
 
-## DLAA (F7)
-
-Optional, experimental, and needs an NVIDIA RTX card and 64-bit Windows. It adds DLAA, NVIDIA's DLSS model running at native resolution. It works whether the game's own anti-aliasing is on or off; if it is on, DLAA takes its place. The HUD is not touched. DLSS upscaling is not included.
-
-1. Copy the `NativeMods\dlaa` folder along with `dm.dll`.
-2. Put the 64-bit `nvngx_dlss.dll` in `NativeMods\dlaa`. Get it from [NVIDIA's DLSS repository](https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel). **Do not put it directly in `NativeMods`**: the mod loader would try to load it into the 32-bit game.
-3. Press F7 in game to turn DLAA on or off.
-
-DLSS loads in the background when the game starts. On an RTX 4070 Ti SUPER at 2560x1440, DLAA takes about 1.0-1.4 ms of GPU time per frame.
-
-If DLAA cannot run, the game's own anti-aliasing is used and the reason is in `NativeMods\dm.log`. Without the `dlaa` folder, DLAA is not installed.
-
-Settings are in `NativeMods\dlaa\dlaa.ini`:
-
-| Setting | Default | What it does |
-| --- | --- | --- |
-| `StartOn` | 0 | 1 starts the game with DLAA already on |
-| `Key` | 118 (F7) | Key that turns DLAA on and off, as a virtual key code |
-| `Preload` | 1 | 0 waits until you first turn DLAA on to load DLSS, which saves video memory but can stutter |
-| `Preset` | 0 | DLSS model. 0 is NVIDIA's default; 5 or 6 are older and faster |
-| `Sync` | 0 | 1 waits for the GPU every frame. Much slower, so only use it if you see flicker or stale frames |
-
-DLSS is 64-bit only and Dishonored is 32-bit, so the mod writes a small helper program to `%LOCALAPPDATA%\DishonoredModern` and runs it while the game is open. Motion is calculated from the camera only, so moving characters may ghost.
-
 ## Frame rate cap
 
 The game limits itself to 130 FPS by default, and the mod does not change this. **Players report that elevators stop working properly somewhere above that**, and some recommend staying below 148.
@@ -96,7 +71,7 @@ The game posts play data to `api.bethesda.net`. It sets no time limit on this an
 
 ## Uninstalling
 
-Delete `dm.dll`, `dm.ini`, `dm.log` and the `dlaa` folder from `NativeMods`, and the folders `DishonoredModern` and (from 1.x) `DishonoredLeanFix` from `%LOCALAPPDATA%`. To uninstall all mods, also delete `NativeMods` and `dinput8.dll`.
+Delete `dm.dll`, `dm.ini` and `dm.log` from `NativeMods`. If you used a version with DLAA, also delete `NativeMods\dlaa`, and the folders `DishonoredModern` and `DishonoredLeanFix` from `%LOCALAPPDATA%`. To uninstall all mods, also delete `NativeMods` and `dinput8.dll`.
 
 ## Why am I stuck?
 
@@ -115,9 +90,8 @@ The lean fix corrects that one angle calculation in memory:
 
 ## Building
 
-`sh src/build.sh` on Linux; the packages it needs are listed at its top. `sh tests/run_tests.sh <Dishonored folder>` also needs Docker and runs the mod under Wine against a stand-in game and the real game's code. It cannot test real DLSS or the game itself.
+`sh src/build.sh` on Linux; the package it needs is listed at its top. `sh tests/run_tests.sh <Dishonored folder>` also needs Docker and runs the mod under Wine against a stand-in game and the real game's code. It cannot test the game itself. The unfinished DLAA work is on the `dlaa` branch.
 
 ## Credits
 
 - `dinput8.dll` mod loader from [Dishonored Mission Stats](https://github.com/adm244/Dishonored-MissionStats) by adm244 (Unlicense).
-- DLAA uses the [NVIDIA DLSS SDK](https://github.com/NVIDIA/DLSS), under NVIDIA's own licence. This software contains source code provided by NVIDIA Corporation.

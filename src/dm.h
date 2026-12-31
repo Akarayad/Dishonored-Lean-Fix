@@ -2,7 +2,7 @@
  * it logs why, changes nothing, and the others carry on. */
 #pragma once
 #include <windows.h>
-#define DM_VERSION "2.0.2"
+#define DM_VERSION "2.1.0"
 
 #ifdef __cplusplus
 extern "C" {
@@ -12,11 +12,9 @@ BOOL lean_install(BYTE *base, DWORD imageSize);                 /* lean.c */
 #ifdef __cplusplus
 }
 #define logf logf_
-struct IDirect3D9; struct IDirect3DDevice9; struct _D3DPRESENT_PARAMETERS_;
 
 /* core.cpp */
 void dm_init(HMODULE module, BYTE *base);
-extern wchar_t dmDir[MAX_PATH];                                 /* the NativeMods folder; empty if unusable */
 int ini_int(const wchar_t *section, const wchar_t *key, int def, int lo, int hi);
 DWORD image_size(const BYTE *base);
 /* Address of the import table slot for dll!name in the module at base, or NULL. */
@@ -29,14 +27,6 @@ bool rhi_known(const BYTE *base);
 bool mouse_known(const BYTE *base);
 void mouse_free(BYTE *base, bool on);
 LONGLONG limiter_next(LONGLONG target, LONGLONG now, LONGLONG period);
-
-/* dlss.cpp */
-void dlss_install(HMODULE module);
-bool dlss_create(IDirect3D9 *d3d, UINT ad, int type, HWND wnd, DWORD flags, _D3DPRESENT_PARAMETERS_ *pp, IDirect3DDevice9 **out);
-bool dlss_owns(IDirect3DDevice9 *d);
-HRESULT dlss_reset(_D3DPRESENT_PARAMETERS_ *pp);
-void dlss_before_present();
-void dlss_after_present();
 
 /* Replace one entry of a COM object's vtable. */
 template <class F> static inline void hook(void *obj, int slot, F fn, F *orig)

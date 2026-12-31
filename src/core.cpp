@@ -4,8 +4,7 @@
 #include <stdarg.h>
 #include <string.h>
 
-wchar_t dmDir[MAX_PATH];
-static wchar_t ini[MAX_PATH], logPath[MAX_PATH];
+static wchar_t dmDir[MAX_PATH], ini[MAX_PATH], logPath[MAX_PATH];
 
 extern "C" void logf_(const char *fmt, ...)
 {
@@ -78,7 +77,6 @@ void dm_init(HMODULE module, BYTE *base)
     if (!ini_int(L"Privacy", L"BlockTelemetry", 1, 0, 1)) logf("telemetry: left on in dm.ini");
     else logf(iat_hook(base, "libcurl.dll", "curl_easy_perform", (void *)noTelemetry) ? "telemetry: will be blocked" : "telemetry: this build does not have it");
 
-    dlss_install(module);
     device_install(base);
 }
 

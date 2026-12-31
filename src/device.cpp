@@ -1,5 +1,4 @@
-/* Owns the game's Direct3D device: borderless window, frame limiter, and the
- * hand-over to DLAA (dlss.cpp). Works on any graphics card. */
+/* Owns the game's Direct3D device: borderless window and frame limiter. */
 #include "dm.h"
 #include <d3d9.h>
 
@@ -177,21 +176,18 @@ static HR (*oPresent)(D *, const RECT *, const RECT *, HWND, const RGNDATA *);
 static HR (*oCreateDevice)(IDirect3D9 *, UINT, D3DDEVTYPE, HWND, DWORD, D3DPRESENT_PARAMETERS *, IDirect3DDevice9 **);
 static IDirect3D9 *(WINAPI *oCreate9)(UINT);
 
-static HRESULT resetWith(D *d, D3DPRESENT_PARAMETERS *pp) { return dlss_owns(d) ? dlss_reset(pp) : oReset(d, pp); }
 static HR hReset(D *d, D3DPRESENT_PARAMETERS *pp)
 {
-    if (!pp) return resetWith(d, pp);
+    if (!pp) return oReset(d, pp);
     D3DPRESENT_PARAMETERS use = *pp; bool b = makeBorderless(pp->hDeviceWindow ? pp->hDeviceWindow : window, &use);
-    HRESULT hr = resetWith(d, &use);
-    if (FAILED(hr) && b) { logf("borderless: reset failed 0x%08lX, using the original fullscreen", hr); b = false; use = *pp; hr = resetWith(d, &use); }
+    HRESULT hr = oReset(d, &use);
+    if (FAILED(hr) && b) { logf("borderless: reset failed 0x%08lX, using the original fullscreen", hr); b = false; use = *pp; hr = oReset(d, &use); }
     if (SUCCEEDED(hr)) { giveBack(pp, use, b); settled(b, use); }
     return hr;
 }
 static HR hPresent(D *d, const RECT *a, const RECT *b, HWND w, const RGNDATA *r)
 {
-    dlss_before_present();
     HRESULT hr = oPresent(d, a, b, w, r);
-    dlss_after_present();
     keepWindow(); noteFocus();
     if (cfg.fps) limitFrames();
     return hr;
@@ -202,7 +198,7 @@ static HR hCreateDevice(IDirect3D9 *d3d, UINT ad, D3DDEVTYPE type, HWND wnd, DWO
     HWND w = pp->hDeviceWindow ? pp->hDeviceWindow : wnd; HRESULT hr = E_FAIL;
     D3DPRESENT_PARAMETERS use = *pp; bool b = makeBorderless(w, &use);
     for (;;) {
-        hr = dlss_create(d3d, ad, type, wnd, flags, &use, out) ? S_OK : oCreateDevice(d3d, ad, type, wnd, flags, &use, out);
+        hr = oCreateDevice(d3d, ad, type, wnd, flags, &use, out);
         if (SUCCEEDED(hr) || !b) break;
         logf("borderless: device failed 0x%08lX, using the original fullscreen", hr); b = false; use = *pp;
     }
@@ -236,5 +232,5 @@ void device_install(BYTE *base)
     } else logf("display: renderer not recognised");
     /* other loaders may run us before that: catch the import instead */
     oCreate9 = (IDirect3D9 *(WINAPI *)(UINT))iat_hook(base, "d3d9.dll", "Direct3DCreate9", (void *)hCreate9);
-    logf(oCreate9 ? "display: hooked Direct3DCreate9" : "display: not installed, so no borderless, frame limit or DLAA");
+    logf(oCreate9 ? "display: hooked Direct3DCreate9" : "display: not installed, so no borderless or frame limit");
 }
