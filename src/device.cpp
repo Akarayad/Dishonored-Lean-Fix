@@ -185,10 +185,22 @@ static HR hReset(D *d, D3DPRESENT_PARAMETERS *pp)
     if (SUCCEEDED(hr)) { giveBack(pp, use, b); settled(b, use); }
     return hr;
 }
+/* For problem reports: long freezes, with the address space left, and when Escape was pressed. */
+static void noteStalls(DWORD begin, DWORD end)
+{
+    static DWORD last, pressed; static int frames; static bool esc; static int said;
+    if (last && end - last > 700 && said < 200) {
+        MEMORYSTATUSEX m; m.dwLength = sizeof m; GlobalMemoryStatusEx(&m); said++;
+        logf("freeze: %lu ms, %lu of it showing the frame, %lu MB of address space free", end - last, end - begin, (DWORD)(m.ullAvailVirtual >> 20));
+    }
+    last = end;
+    bool down = GetForegroundWindow() == window && (GetAsyncKeyState(VK_ESCAPE) & 0x8000); if (down && !esc && said < 200) { said++; logf("key: Escape"); pressed = end; frames = 0; } esc = down;
+    if (pressed && ++frames && end - pressed >= 1000) { logf("speed: %d fps in the second after Escape", (int)(frames * 1000ll / (end - pressed))); pressed = 0; }
+}
 static HR hPresent(D *d, const RECT *a, const RECT *b, HWND w, const RGNDATA *r)
 {
-    HRESULT hr = oPresent(d, a, b, w, r);
-    keepWindow(); noteFocus();
+    DWORD begin = GetTickCount(); HRESULT hr = oPresent(d, a, b, w, r);
+    noteStalls(begin, GetTickCount()); keepWindow(); noteFocus();
     if (cfg.fps) limitFrames();
     return hr;
 }
@@ -204,6 +216,7 @@ static HR hCreateDevice(IDirect3D9 *d3d, UINT ad, D3DDEVTYPE type, HWND wnd, DWO
     }
     if (FAILED(hr)) { logf("CreateDevice 0x%08lX", hr); return hr; }
     window = w; watch(w); giveBack(pp, use, b); settled(b, use);
+    textures_device(*out);
     hook(*out, 16, hReset, &oReset); hook(*out, 17, hPresent, &oPresent);
     return hr;
 }

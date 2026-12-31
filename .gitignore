@@ -1,4 +1,7 @@
 nvngx_dlss.dll
 dm.log
+dm-previous.log
 dishonored-modern.zip
 .claude/
+textures.dat
+__pycache__/

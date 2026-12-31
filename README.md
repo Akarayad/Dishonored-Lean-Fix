@@ -6,8 +6,11 @@ A small mod that makes Dishonored (2012) behave better on a modern PC. No game f
 - **Borderless fullscreen:** alt-tab without the screen switching modes.
 - **Telemetry off:** the game no longer sends play data to Bethesda.
 - **Frame rate limit (optional):** for anyone who has removed the game's own 130 fps cap.
+- **Sharper textures (optional):** a slightly crisper version of the game's own textures. No AI, and no extra memory use.
+- **Free look while climbing:** look around while Corvo climbs a ledge. The original game turns your view to face it.
+- **Menu timer fix:** menus keep time at very high frame rates, where the original timers slow down or stop.
 
-> **Status:** tested in game on the Steam version (Windows, 2560x1440, one build earlier than this one): the lean fix, borderless, alt-tab, the free mouse in menus and telemetry blocking. GOG should work, but Epic/Xbox versions likely will not. Ultrawide, 4K and Windows display scaling are not tested.
+> **Status:** tested in game on the Steam version (Windows, 2560x1440): the lean fix, borderless, alt-tab, the free mouse in menus, telemetry blocking, sharper textures, free look while climbing and the menu timer fix. GOG should work, but Epic/Xbox versions likely will not. Ultrawide, 4K and Windows display scaling are not tested.
 
 ## Lean Return Lag
 
@@ -41,9 +44,12 @@ In `NativeMods\dm.ini`. Restart the game after changing them.
 | `FreeMouse` | 1 | Lets the mouse leave the game while a menu is open (borderless only) |
 | `FpsLimit` | 0 (off) | Highest frame rate, 30 to 1000 |
 | `Fix` (under `[Lean]`) | 1 | 0 turns the lean fix off |
+| `FreeLook` (under `[Mantle]`) | 1 | 0 lets the game turn your view to the ledge while you climb |
+| `FixTimers` (under `[Menus]`) | 1 | 0 leaves menu timers as they are; they stop above 1000 fps |
+| `Sharpen` (under `[Textures]`) | 1 | 0 uses the original textures even if `textures.dat` is present |
 | `BlockTelemetry` | 1 | 0 lets the game send play data to Bethesda |
 
-`NativeMods\dm.log` says what was installed, and why if something was not.
+`NativeMods\dm.log` says what was installed, and why if something was not. `dm-previous.log` is the same for the session before.
 
 ## Borderless fullscreen
 
@@ -53,6 +59,16 @@ Set the game to fullscreen at your desktop resolution. The mod then keeps it as 
 - Windows display scaling is above 100%. The game does not support scaling, so Windows would blur it. To use borderless anyway, right-click `Dishonored.exe` > Properties > Compatibility > Change high DPI settings, tick "Override high DPI scaling behavior" and choose "Application".
 
 With G-Sync or FreeSync, turn on support for windowed games in the driver. If borderless feels less responsive to you, set `Borderless=0`.
+
+## Sharper textures
+
+The mod can swap in sharpened copies of the game's colour textures as they load. It uses plain image filtering, so nothing is invented, and the size and format stay the same. The HUD, sky, effects and surface data (bumps, shine) are left alone. The effect is subtle and shows most up close.
+
+The sharpened textures are made from game content, so they are not included here. To make them from your own copy of the game, on Linux or WSL with `python3-numpy` and `liblzo2-2` installed:
+
+`python3 tools/sharpen_textures.py <Dishonored folder> textures.dat`
+
+Then put `textures.dat` in `NativeMods`. Without that file the original textures are used.
 
 ## Frame rate cap
 
@@ -71,7 +87,7 @@ The game posts play data to `api.bethesda.net`. It sets no time limit on this an
 
 ## Uninstalling
 
-Delete `dm.dll`, `dm.ini` and `dm.log` from `NativeMods`. If you used a version with DLAA, also delete `NativeMods\dlaa`, and the folders `DishonoredModern` and `DishonoredLeanFix` from `%LOCALAPPDATA%`. To uninstall all mods, also delete `NativeMods` and `dinput8.dll`.
+Delete `dm.dll`, `dm.ini`, `dm.log`, `dm-previous.log` and `textures.dat` from `NativeMods`. If you used a version with DLAA, also delete `NativeMods\dlaa`, and the folders `DishonoredModern` and `DishonoredLeanFix` from `%LOCALAPPDATA%`. To uninstall all mods, also delete `NativeMods` and `dinput8.dll`.
 
 ## Why am I stuck?
 

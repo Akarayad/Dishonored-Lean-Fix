@@ -9,8 +9,11 @@ static wchar_t dmDir[MAX_PATH], ini[MAX_PATH], logPath[MAX_PATH];
 extern "C" void logf_(const char *fmt, ...)
 {
     if (!logPath[0]) return;
-    char s[512]; va_list v; va_start(v, fmt); int n = vsnprintf(s, sizeof s - 2, fmt, v); va_end(v);
+    static DWORD t0; DWORD now = GetTickCount(); if (!t0) t0 = now;
+    char s[512]; int p = snprintf(s, 32, "%7.1f  ", (now - t0) / 1000.0);     /* seconds since the game started */
+    va_list v; va_start(v, fmt); int n = vsnprintf(s + p, sizeof s - 2 - p, fmt, v); va_end(v);
     if (n < 0) return;
+    n += p;
     if (n > (int)sizeof s - 3) n = sizeof s - 3;
     s[n++] = '\r'; s[n++] = '\n';
     HANDLE f = CreateFileW(logPath, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
@@ -64,7 +67,9 @@ void dm_init(HMODULE module, BYTE *base)
 {
     DWORD n = GetModuleFileNameW(module, dmDir, MAX_PATH); wchar_t *s = n && n < MAX_PATH ? wcsrchr(dmDir, L'\\') : NULL;
     if (s && s - dmDir < MAX_PATH - 48) {
-        *s = 0; wsprintfW(ini, L"%s\\dm.ini", dmDir); wsprintfW(logPath, L"%s\\dm.log", dmDir); DeleteFileW(logPath);
+        *s = 0; wsprintfW(ini, L"%s\\dm.ini", dmDir); wsprintfW(logPath, L"%s\\dm.log", dmDir); 
+        wchar_t old[MAX_PATH]; wsprintfW(old, L"%s\\dm-previous.log", dmDir);
+        if (!MoveFileExW(logPath, old, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(logPath);        /* keep the last session's */
     } else dmDir[0] = 0;
 
     const IMAGE_NT_HEADERS32 *nt = headers(base); DWORD size = image_size(base), stamp = nt ? nt->FileHeader.TimeDateStamp : 0;
@@ -74,9 +79,16 @@ void dm_init(HMODULE module, BYTE *base)
     if (!ini_int(L"Lean", L"Fix", 1, 0, 1)) logf("lean fix: off in dm.ini");
     else logf(lean_install(base, size) ? "lean fix: installed" : "lean fix: not installed, the game's code is different or another copy already patched it");
 
+    if (!ini_int(L"Mantle", L"FreeLook", 1, 0, 1)) logf("mantle: view turns to the ledge, set in dm.ini");
+    else logf(mantle_install(base) ? "mantle: free look" : "mantle: free look not installed, the game's code is different");
+
+    if (!ini_int(L"Menus", L"FixTimers", 1, 0, 1)) logf("menus: timers left as they are, set in dm.ini");
+    else logf(menu_install(base) ? "menus: timers keep time at any frame rate" : "menus: timers not fixed, the game's code is different");
+
     if (!ini_int(L"Privacy", L"BlockTelemetry", 1, 0, 1)) logf("telemetry: left on in dm.ini");
     else logf(iat_hook(base, "libcurl.dll", "curl_easy_perform", (void *)noTelemetry) ? "telemetry: will be blocked" : "telemetry: this build does not have it");
 
+    textures_install(dmDir);
     device_install(base);
 }
 

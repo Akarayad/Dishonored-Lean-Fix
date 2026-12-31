@@ -1,0 +1,2 @@
+# keep scripts runnable on Linux when Windows Git checks them out
+* text=auto eol=lf

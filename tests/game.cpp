@@ -19,6 +19,9 @@ int main(int argc,char**argv){
     /* just enough of the game's image for its checks: headers, and the code that reads the renderer pointer */
     IMAGE_DOS_HEADER*dos=(IMAGE_DOS_HEADER*)base; dos->e_magic=IMAGE_DOS_SIGNATURE; dos->e_lfanew=0x80; IMAGE_NT_HEADERS32*nt=(IMAGE_NT_HEADERS32*)(base+0x80); nt->Signature=IMAGE_NT_SIGNATURE; nt->OptionalHeader.SizeOfImage=0x1100000;
     BYTE code[]={0x8B,0x0D,0,0,0,0,0x8B,0x01,0x8B,0x80,0xF0,0x01,0,0,0x8D,0x55,0x0C}; *(void**)(code+2)=base+0x103EC78; memcpy(base+0x5C5BBC,code,sizeof code);
+    /* textures.dat with one 256x128 DXT1 entry: data full of 'A' patterns becomes 'B' */
+    static BYTE before[16384],after[16384]; for(int i=0;i<16384;i++){before[i]=(BYTE)(i*7+i/251);after[i]=(BYTE)(i*3+1);} bool tx=has(argc,argv,"tex");
+    if(tx){ struct{char m[8];DWORD n,es;ULONGLONG hash;DWORD w,h,f,s;ULONGLONG at;}q={"DMTEX01",1,32,texture_hash(before,16384),256,128,D3DFMT_DXT1,16384,48}; FILE*o=fopen("textures.dat","wb"); fwrite(&q,1,sizeof q,o); fwrite(after,1,16384,o); fclose(o); }
     dm_init(GetModuleHandle(0),base);
     D3DPRESENT_PARAMETERS pp={}; pp.BackBufferWidth=W;pp.BackBufferHeight=H;pp.BackBufferFormat=D3DFMT_A8R8G8B8;pp.BackBufferCount=1;pp.SwapEffect=D3DSWAPEFFECT_DISCARD;pp.hDeviceWindow=w;pp.Windowed=!full;pp.PresentationInterval=D3DPRESENT_INTERVAL_IMMEDIATE;
     IDirect3DDevice9*d=0; if(small_){ /* the test screen may have only one mode; a window of this size would always work, so this error proves exclusive was asked for */
@@ -31,6 +34,9 @@ int main(int argc,char**argv){
     IDirect3DCubeTexture9*cu; CK(d->CreateCubeTexture(16,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&cu,0)); D3DLOCKED_RECT cl; CK(cu->LockRect((D3DCUBEMAP_FACES)3,0,&cl,0,0)); cu->UnlockRect((D3DCUBEMAP_FACES)3,0);
     IDirect3DVertexBuffer9*vb; CK(d->CreateVertexBuffer(1024,0,0,D3DPOOL_MANAGED,&vb,0)); void*p; CK(vb->Lock(0,0,&p,0)); memset(p,1,1024); vb->Unlock();
     IDirect3DIndexBuffer9*ib; CK(d->CreateIndexBuffer(1024,0,D3DFMT_INDEX16,D3DPOOL_MANAGED,&ib,0)); CK(ib->Lock(0,0,&p,0)); ib->Unlock(); puts("PASS managed resources");
+    if(tx) for(int c=0;c<3;c++){ /* a known texture, an unknown one, and the known one with its levels locked together */
+        IDirect3DTexture9*t; CK(d->CreateTexture(256,128,0,0,D3DFMT_DXT1,D3DPOOL_MANAGED,&t,0)); D3DLOCKED_RECT l,m; CK(t->LockRect(0,&l,0,0)); if(c==2)CK(t->LockRect(1,&m,0,0)); memcpy(l.pBits,before,16384); if(c==1)((BYTE*)l.pBits)[0]^=1; if(c==2){memset(m.pBits,9,4096);CK(t->UnlockRect(1));} CK(t->UnlockRect(0));
+        CK(t->LockRect(0,&l,0,D3DLOCK_READONLY)); bool same=!memcmp(l.pBits,after,16384),kept=!memcmp((BYTE*)l.pBits+1,before+1,16383); t->UnlockRect(0); printf("%s texture case %d: %s\n",(c==1?kept:same)?"PASS":"FAIL",c,same?"replaced":kept?"original kept":"damaged"); t->Release(); }
     IDirect3DSurface9*bb; CK(d->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&bb));
     int frames=argc>1?atoi(argv[1]):40; unsigned first=0,last=0; DWORD t0=GetTickCount(); static double gap[5000]; LARGE_INTEGER hz,was={},is; QueryPerformanceFrequency(&hz);
     for(int f=0;f<frames;f++){

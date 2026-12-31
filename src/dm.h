@@ -2,7 +2,7 @@
  * it logs why, changes nothing, and the others carry on. */
 #pragma once
 #include <windows.h>
-#define DM_VERSION "2.1.0"
+#define DM_VERSION "2.2.0"
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,6 +27,22 @@ bool rhi_known(const BYTE *base);
 bool mouse_known(const BYTE *base);
 void mouse_free(BYTE *base, bool on);
 LONGLONG limiter_next(LONGLONG target, LONGLONG now, LONGLONG period);
+
+/* mantle.cpp: free look while climbing a ledge */
+bool mantle_install(BYTE *base);
+int mantle_view(int body, int view, int before);
+void mantle_follow(float *at, const float *to, float dt, float side, float up, float down);
+int mantle_ease(int body, int view, float dt, float left);
+
+/* menu.cpp: menu timers at very high frame rates */
+bool menu_install(BYTE *base);
+float menu_time(float dt, double *left);
+
+/* textures.cpp: sharpened textures */
+struct IDirect3DDevice9;
+void textures_install(const wchar_t *dir);
+void textures_device(IDirect3DDevice9 *d);
+ULONGLONG texture_hash(const BYTE *p, DWORD size);
 
 /* Replace one entry of a COM object's vtable. */
 template <class F> static inline void hook(void *obj, int slot, F fn, F *orig)
