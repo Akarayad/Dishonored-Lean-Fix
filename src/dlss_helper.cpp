@@ -1,4 +1,4 @@
-/* 64-bit DLSS helper for leanfix.dll.
+/* 64-bit DLSS helper for dm.dll.
  *
  * NVIDIA ships DLSS only as 64-bit code and Dishonored is a 32-bit D3D9 game,
  * so the DLL starts this process and shares three textures with it.
@@ -291,7 +291,7 @@ static bool prepare()
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 {
     int n = 0; wchar_t **a = CommandLineToArgvW(GetCommandLineW(), &n);
-    if (!a || n < 7) return 1;                          /* only leanfix.dll starts this */
+    if (!a || n < 7) return 1;                          /* only dm.dll starts this */
     HANDLE map = (HANDLE)(uintptr_t)wcstoul(a[1], 0, 10), request = (HANDLE)(uintptr_t)wcstoul(a[2], 0, 10),
            done = (HANDLE)(uintptr_t)wcstoul(a[3], 0, 10), game = (HANDLE)(uintptr_t)wcstoul(a[4], 0, 10);
     g = (LfShared *)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(LfShared));

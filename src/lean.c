@@ -9,15 +9,13 @@
  *
  * Fix: normalize the rows before the game extracts the angles.
  * Only the one call at 0xAC568D is redirected, in memory. */
-#include <windows.h>
+#include "dm.h"
 
 #define RVA_CALL   0x6C568D   /* call FMatrix::Rotator in the lean clamp */
 #define RVA_TARGET 0x01D720
 
 typedef void *(__thiscall *RotatorFn)(float *m, void *out);
 static RotatorFn g_rotator;
-
-void dlss_install(HMODULE module, BYTE *base, BOOL knownGame);   /* dlss.cpp */
 
 static float root(float v) { __asm__("sqrtss %0, %0" : "+x"(v)); return v; }
 
@@ -37,28 +35,21 @@ static void *__thiscall fixed_rotator(float *m, void *out)
     return g_rotator(m, out);
 }
 
-BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
+/* FALSE = not this code (unknown game version, or already patched): nothing changed. */
+BOOL lean_install(BYTE *base, DWORD imageSize)
 {
     /* mov [ebp-48h],xmm0 ; call Rotator ; mov esi,[ebp-4] ; mov ecx,[ebp-0Ch] */
     static const BYTE expect[] = { 0xF3,0x0F,0x11,0x45,0xB8, 0xE8,0x8E,0x80,0x95,0xFF,
                                    0x8B,0x75,0xFC, 0x8B,0x4D,0xF4 };
-    BYTE *base, *site; IMAGE_NT_HEADERS *nt; DWORD old; unsigned i;
-    (void)reserved;
-    if (reason != DLL_PROCESS_ATTACH) return TRUE;
-
-    base = (BYTE *)GetModuleHandleW(NULL);
-    nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
-    if (nt->OptionalHeader.SizeOfImage < RVA_CALL + 16) return TRUE;
-    site = base + RVA_CALL;
-    for (i = 0; i < sizeof expect; i++)      /* unknown game version: do nothing */
-        if (site[(int)i - 5] != expect[i]) return TRUE;
+    BYTE *site = base + RVA_CALL; DWORD old; unsigned i;
+    if (imageSize < RVA_CALL + 16) return FALSE;
+    for (i = 0; i < sizeof expect; i++)
+        if (site[(int)i - 5] != expect[i]) return FALSE;
 
     g_rotator = (RotatorFn)(base + RVA_TARGET);
-    if (VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old)) {
-        *(LONG *)(site + 1) = (LONG)((BYTE *)fixed_rotator - (site + 5));
-        VirtualProtect(site, 5, old, &old);
-        FlushInstructionCache(GetCurrentProcess(), site, 5);
-    }
-    dlss_install(self, base, TRUE);
+    if (!VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old)) return FALSE;
+    *(LONG *)(site + 1) = (LONG)((BYTE *)fixed_rotator - (site + 5));
+    VirtualProtect(site, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), site, 5);
     return TRUE;
 }

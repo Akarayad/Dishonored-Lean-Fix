@@ -1,7 +1,7 @@
 /* DLAA for Dishonored, toggled with F7.
  *
  * Dishonored is a 32-bit D3D9 game and DLSS exists only as 64-bit D3D11+ code.
- * This file, part of leanfix.dll:
+ * This file, part of dm.dll:
  *   - replaces the game's D3D9 device with a D3D9Ex one (needed to share textures)
  *   - records the camera matrix and adds a sub-pixel jitter to it
  *   - right after the game's final colour pass, hands the image and depth to the
@@ -14,25 +14,16 @@
 #include <stdarg.h>
 #include <string.h>
 #include <math.h>
+#include "dm.h"
 #include "shared.h"
 #include "aa_shaders.h"
 
-#define RVA_RHI 0x103EC78                   /* pointer to the renderer; +4 is its IDirect3D9 */
 #define HELPER_RESOURCE 101
 
 static HMODULE self;
-static wchar_t dir[MAX_PATH], ini[MAX_PATH], logPath[MAX_PATH], ngxDir[MAX_PATH], ngxDll[MAX_PATH];
+static wchar_t ini[MAX_PATH], ngxDir[MAX_PATH], ngxDll[MAX_PATH];
 static struct { int enabled, key, startOn, flipX, flipY, trace, mock, overlay, sync, preset, prewarm; float weaponDepth; } cfg;
 
-static void logf(const char *fmt, ...)
-{
-    char s[512]; va_list v; va_start(v, fmt); int n = vsnprintf(s, sizeof s - 2, fmt, v); va_end(v);
-    if (n < 0) return;
-    if (n > (int)sizeof s - 3) n = sizeof s - 3;
-    s[n++] = '\r'; s[n++] = '\n';
-    HANDLE f = CreateFileW(logPath, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
-    if (f != INVALID_HANDLE_VALUE) { DWORD w; WriteFile(f, s, n, &w, NULL); CloseHandle(f); }
-}
 template <class T> static void drop(T *&p) { if (p) { p->Release(); p = NULL; } }
 
 /* ---- state ------------------------------------------------------------- */
@@ -93,8 +84,8 @@ static bool extractHelper(wchar_t *path, wchar_t *dataDir)
     const void *p = g ? LockResource(g) : NULL; DWORD size = r ? SizeofResource(self, r) : 0, w = 0;
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", dataDir, MAX_PATH - 64);
     if (!p || !n || n >= MAX_PATH - 64) return false;
-    wcscat(dataDir, L"\\DishonoredLeanFix"); CreateDirectoryW(dataDir, NULL);
-    wsprintfW(path, L"%s\\leanfix_dlss_%u.exe", dataDir, GetCurrentProcessId());
+    wcscat(dataDir, L"\\DishonoredModern"); CreateDirectoryW(dataDir, NULL);
+    wsprintfW(path, L"%s\\dm_dlss_%u.exe", dataDir, GetCurrentProcessId());
     HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) return false;
     BOOL ok = WriteFile(f, p, size, &w, NULL) && w == size;
@@ -105,7 +96,7 @@ static bool extractHelper(wchar_t *path, wchar_t *dataDir)
 /* Remove helpers left by earlier runs; one that is still running stays locked. */
 static void cleanOldHelpers(const wchar_t *dataDir)
 {
-    wchar_t pat[MAX_PATH]; WIN32_FIND_DATAW fd; wsprintfW(pat, L"%s\\leanfix_dlss_*.exe", dataDir);
+    wchar_t pat[MAX_PATH]; WIN32_FIND_DATAW fd; wsprintfW(pat, L"%s\\dm_dlss_*.exe", dataDir);
     HANDLE h = FindFirstFileW(pat, &fd); if (h == INVALID_HANDLE_VALUE) return;
     do { wsprintfW(pat, L"%s\\%s", dataDir, fd.cFileName); DeleteFileW(pat); } while (FindNextFileW(h, &fd));
     FindClose(h);
@@ -116,7 +107,7 @@ static bool startHelper()
     static wchar_t exe[MAX_PATH], data[MAX_PATH], cmd[MAX_PATH * 4];
     if (hProc) return true;
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", data, MAX_PATH - 64);
-    if (n && n < MAX_PATH - 64) { wcscat(data, L"\\DishonoredLeanFix"); cleanOldHelpers(data); }
+    if (n && n < MAX_PATH - 64) { wcscat(data, L"\\DishonoredModern"); cleanOldHelpers(data); }
     if (!extractHelper(exe, data)) { giveUp("could not write the helper to %LOCALAPPDATA%"); return false; }
 
     SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
@@ -212,17 +203,7 @@ static float halton(UINT i, UINT b) { float f = 1, r = 0; while (i) { f /= b; r 
 
 /* ---- vtable hooks ------------------------------------------------------- */
 #define HR HRESULT STDMETHODCALLTYPE
-template <class F> static void hook(void *obj, int slot, F fn, F *orig)
-{
-    void **v = *(void ***)obj + slot; DWORD old;
-    if (*v == (void *)fn) return;
-    if (VirtualProtect(v, sizeof *v, PAGE_EXECUTE_READWRITE, &old)) {
-        *orig = (F)*v; *v = (void *)fn; VirtualProtect(v, sizeof *v, old, &old);
-    }
-}
 typedef IDirect3DDevice9 D;
-static HR (*oReset)(D *, D3DPRESENT_PARAMETERS *);
-static HR (*oPresent)(D *, const RECT *, const RECT *, HWND, const RGNDATA *);
 static HR (*oCreateTexture)(D *, UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DTexture9 **, HANDLE *);
 static HR (*oCreateVolume)(D *, UINT, UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DVolumeTexture9 **, HANDLE *);
 static HR (*oCreateCube)(D *, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DCubeTexture9 **, HANDLE *);
@@ -237,8 +218,6 @@ static HR (*oDrawIdxUP)(D *, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void *, D
 static HR (*oSetVSConst)(D *, UINT, const float *, UINT);
 static HR (*oCreatePS)(D *, const DWORD *, IDirect3DPixelShader9 **);
 static HR (*oSetPS)(D *, IDirect3DPixelShader9 *);
-static HR (*oCreateDevice)(IDirect3D9 *, UINT, D3DDEVTYPE, HWND, DWORD, D3DPRESENT_PARAMETERS *, IDirect3DDevice9 **);
-static IDirect3D9 *(WINAPI *oCreate9)(UINT);
 
 static bool tracing;
 #define TRACE(...) do { if (tracing) logf(__VA_ARGS__); } while (0)
@@ -511,7 +490,8 @@ static void endFrame()
     frameNo = frameNo % 16 + 1; jx = halton(frameNo, 2) - 0.5f; jy = halton(frameNo, 3) - 0.5f;
     if (hProc && !failed && helperReady()) ensureSurfaces();
 }
-static HR hPresent(D *d, const RECT *a, const RECT *b, HWND w, const RGNDATA *r) { drawMessage(); HRESULT hr = oPresent(d, a, b, w, r); endFrame(); return hr; }
+void dlss_before_present() { if (dev) drawMessage(); }
+void dlss_after_present() { if (dev) endFrame(); }
 
 /* ---- device ------------------------------------------------------------- */
 static void fullscreenMode(const D3DPRESENT_PARAMETERS *pp, D3DDISPLAYMODEEX *m)
@@ -525,7 +505,8 @@ static void deviceSize()
     if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb))) { if (SUCCEEDED(bb->GetDesc(&q))) { bbW = q.Width; bbH = q.Height; } rt0 = bb; bb->Release(); }   /* the implicit target; the swap chain keeps it alive */
     rt0Scene = rt0 != NULL; tex0 = NULL; haveCur = havePrev = evaluated = false; resetFrames = 2;
 }
-static HR hReset(D *d, D3DPRESENT_PARAMETERS *pp)
+bool dlss_owns(IDirect3DDevice9 *d) { return dev && d == dev; }
+HRESULT dlss_reset(D3DPRESENT_PARAMETERS *pp)
 {
     releaseSurfaces();
     D3DDISPLAYMODEEX m; if (pp && !pp->Windowed) fullscreenMode(pp, &m);
@@ -546,41 +527,36 @@ static bool usable(IDirect3D9 *d3d, UINT ad)
     return true;
 }
 
-static HR hCreateDevice(IDirect3D9 *d3d, UINT ad, D3DDEVTYPE type, HWND wnd, DWORD flags, D3DPRESENT_PARAMETERS *pp, IDirect3DDevice9 **out)
+/* Make the device a D3D9Ex one, so it can share textures. False = not wanted or not possible here. */
+bool dlss_create(IDirect3D9 *d3d, UINT ad, int type, HWND wnd, DWORD flags, D3DPRESENT_PARAMETERS *pp, IDirect3DDevice9 **out)
 {
     typedef HRESULT (WINAPI *CreateEx)(UINT, IDirect3D9Ex **);
     CreateEx fn = (CreateEx)(void *)GetProcAddress(GetModuleHandleW(L"d3d9.dll"), "Direct3DCreate9Ex");
     IDirect3D9Ex *ex = NULL; IDirect3DDevice9Ex *made = NULL;
-    if (!dev && pp && out && fn && usable(d3d, ad) && SUCCEEDED(fn(D3D_SDK_VERSION, &ex))) {
-        D3DPRESENT_PARAMETERS copy = *pp; D3DDISPLAYMODEEX m; fullscreenMode(pp, &m);
-        HRESULT hr = ex->CreateDeviceEx(ad, type, wnd, flags, &copy, copy.Windowed ? NULL : &m, &made);
-        ex->GetAdapterLUID(ad, &adapter);
-        ex->Release();
-        logf("CreateDeviceEx %ux%u windowed %d flags 0x%lX: 0x%08lX", copy.BackBufferWidth, copy.BackBufferHeight, copy.Windowed, flags, hr);
-        if (SUCCEEDED(hr)) {
-            *pp = copy; dev = made; *out = made; QueryPerformanceFrequency(&freq); deviceSize();
-            hook(made, 16, hReset, &oReset); hook(made, 17, hPresent, &oPresent); hook(made, 23, hCreateTexture, &oCreateTexture);
-            hook(made, 24, hCreateVolume, &oCreateVolume); hook(made, 25, hCreateCube, &oCreateCube); hook(made, 26, hCreateVB, &oCreateVB);
-            hook(made, 27, hCreateIB, &oCreateIB); hook(made, 37, hSetRenderTarget, &oSetRenderTarget);
-            hook(made, 65, hSetTexture, &oSetTexture); hook(made, 81, hDraw, &oDraw); hook(made, 82, hDrawIdx, &oDrawIdx);
-            hook(made, 83, hDrawUP, &oDrawUP); hook(made, 84, hDrawIdxUP, &oDrawIdxUP); hook(made, 94, hSetVSConst, &oSetVSConst);
-            hook(made, 106, hCreatePS, &oCreatePS); hook(made, 107, hSetPS, &oSetPS);
-            if (cfg.startOn || cfg.prewarm) { bool ok = startHelper(); wanted = cfg.startOn; on = ok && cfg.startOn; }
-            return hr;
-        }
-    }
-    return oCreateDevice(d3d, ad, type, wnd, flags, pp, out);
+    if (!cfg.enabled || dev || !fn || !usable(d3d, ad) || FAILED(fn(D3D_SDK_VERSION, &ex))) return false;
+    D3DPRESENT_PARAMETERS copy = *pp; D3DDISPLAYMODEEX m; fullscreenMode(pp, &m);
+    HRESULT hr = ex->CreateDeviceEx(ad, (D3DDEVTYPE)type, wnd, flags, &copy, copy.Windowed ? NULL : &m, &made);
+    ex->GetAdapterLUID(ad, &adapter);
+    ex->Release();
+    logf("CreateDeviceEx %ux%u windowed %d flags 0x%lX: 0x%08lX", copy.BackBufferWidth, copy.BackBufferHeight, copy.Windowed, flags, hr);
+    if (FAILED(hr)) return false;
+    *pp = copy; dev = made; *out = made; QueryPerformanceFrequency(&freq); deviceSize();
+    hook(made, 23, hCreateTexture, &oCreateTexture);
+    hook(made, 24, hCreateVolume, &oCreateVolume); hook(made, 25, hCreateCube, &oCreateCube); hook(made, 26, hCreateVB, &oCreateVB);
+    hook(made, 27, hCreateIB, &oCreateIB); hook(made, 37, hSetRenderTarget, &oSetRenderTarget);
+    hook(made, 65, hSetTexture, &oSetTexture); hook(made, 81, hDraw, &oDraw); hook(made, 82, hDrawIdx, &oDrawIdx);
+    hook(made, 83, hDrawUP, &oDrawUP); hook(made, 84, hDrawIdxUP, &oDrawIdxUP); hook(made, 94, hSetVSConst, &oSetVSConst);
+    hook(made, 106, hCreatePS, &oCreatePS); hook(made, 107, hSetPS, &oSetPS);
+    if (cfg.startOn || cfg.prewarm) { bool ok = startHelper(); wanted = cfg.startOn; on = ok && cfg.startOn; }
+    return true;
 }
-static IDirect3D9 *WINAPI hCreate9(UINT v) { IDirect3D9 *d = oCreate9(v); if (d) hook(d, 16, hCreateDevice, &oCreateDevice); return d; }
 
-extern "C" void dlss_install(HMODULE module, BYTE *base, BOOL knownGame)
+void dlss_install(HMODULE module)
 {
-    self = module;
-    GetModuleFileNameW(module, dir, MAX_PATH); wchar_t *s = wcsrchr(dir, L'\\'); if (!s || wcslen(dir) > MAX_PATH - 48) return; s[0] = 0;
-    wsprintfW(ngxDir, L"%s\\dlaa", dir); wsprintfW(ini, L"%s\\dlaa.ini", ngxDir); wsprintfW(logPath, L"%s\\leanfix.log", ngxDir);
-    wsprintfW(ngxDll, L"%s\\nvngx_dlss.dll", ngxDir);
+    self = module; cfg.enabled = 0; if (!dmDir[0]) return;
+    wsprintfW(ngxDir, L"%s\\dlaa", dmDir); wsprintfW(ini, L"%s\\dlaa.ini", ngxDir); wsprintfW(ngxDll, L"%s\\nvngx_dlss.dll", ngxDir);
     /* without its folder this feature is not installed: change nothing */
-    DWORD at = GetFileAttributesW(ngxDir); if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) return;
+    DWORD at = GetFileAttributesW(ngxDir); if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) { logf("DLAA: no dlaa folder"); return; }
     cfg.enabled = GetPrivateProfileIntW(L"DLAA", L"Enabled", 1, ini);
     cfg.key = GetPrivateProfileIntW(L"DLAA", L"Key", VK_F7, ini);
     cfg.startOn = GetPrivateProfileIntW(L"DLAA", L"StartOn", 0, ini);
@@ -589,18 +565,5 @@ extern "C" void dlss_install(HMODULE module, BYTE *base, BOOL knownGame)
     cfg.sync = GetPrivateProfileIntW(L"DLAA", L"Sync", 0, ini); cfg.preset = GetPrivateProfileIntW(L"DLAA", L"Preset", 0, ini);
     cfg.prewarm = GetPrivateProfileIntW(L"DLAA", L"Preload", 1, ini);
     cfg.overlay = GetPrivateProfileIntW(L"DLAA", L"ShowMessage", 1, ini); cfg.mock = GetPrivateProfileIntW(L"DLAA", L"Mock", 0, ini);
-    DeleteFileW(logPath);
-    if (!cfg.enabled) return;
-    if (!knownGame) { logf("unknown game version: DLAA not installed"); return; }
-
-    /* The mod loader runs us from the game's first DirectInput call: the renderer
-     * exists by then, its device does not. */
-    BYTE *rhi = *(BYTE **)(base + RVA_RHI);
-    IDirect3D9 *d3d = rhi ? *(IDirect3D9 **)(rhi + 4) : NULL;
-    if (d3d) { hook(d3d, 16, hCreateDevice, &oCreateDevice); logf("hooked the renderer"); return; }
-    /* other loaders may run us before that: catch the import instead */
-    void **iat = (void **)(base + 0xB9472C); DWORD old;
-    if (VirtualProtect(iat, 4, PAGE_READWRITE, &old)) {
-        oCreate9 = (IDirect3D9 *(WINAPI *)(UINT))*iat; *iat = (void *)hCreate9; VirtualProtect(iat, 4, old, &old); logf("hooked Direct3DCreate9");
-    }
+    if (!cfg.enabled) logf("DLAA: off in dlaa.ini");
 }

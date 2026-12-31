@@ -1,4 +1,4 @@
-/* Shared between leanfix.dll (32-bit, in the game) and the 64-bit DLSS helper.
+/* Shared between dm.dll (32-bit, in the game) and the 64-bit DLSS helper.
  * Fixed-size types only: both sides must agree on the layout. */
 #pragma once
 #include <stdint.h>
